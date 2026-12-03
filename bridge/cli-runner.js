@@ -4,6 +4,7 @@ const path = require('node:path');
 const readline = require('node:readline');
 const { spawn } = require('node:child_process');
 const { AGY_MODELS, getProvider, resolveLaunchSpec } = require('./providers');
+const { TOOLS: MCP_TOOLS } = require('./mcp');
 
 const MAX_CLI_PROMPT_CHARS = 28000;
 
@@ -145,16 +146,26 @@ function buildInvocation({ provider, prompt, model, cwd, conversationId, browser
       const mcpScript = path.join(__dirname, 'mcp.js');
       if (fs.existsSync(mcpScript)) {
         const mcpConfigPath = path.join(os.tmpdir(), `llmbp-mcp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.json`);
+        const bridgeHost = process.env.LLM_BP_HOST || process.env.HOST || '127.0.0.1';
+        const bridgePort = String(process.env.LLM_BP_PORT || process.env.PORT || 4399);
         fs.writeFileSync(mcpConfigPath, JSON.stringify({
           mcpServers: {
             'llm-browser-pilot': {
               command: process.execPath,
               args: [mcpScript],
+              env: {
+                LLM_BP_HOST: bridgeHost,
+                LLM_BP_PORT: bridgePort,
+              },
             },
           },
         }), 'utf8');
         tempFiles.push(mcpConfigPath);
-        args.push('--mcp-config', mcpConfigPath);
+        args.push('--mcp-config', mcpConfigPath, '--strict-mcp-config');
+        const allowedMcpTools = MCP_TOOLS.map((t) => `mcp__llm-browser-pilot__${t.name}`).join(',');
+        if (allowedMcpTools) {
+          args.push('--allowedTools', allowedMcpTools);
+        }
       }
     } else {
       args.push('--dangerously-skip-permissions', '--add-dir', effectiveCwd);
@@ -520,5 +531,6 @@ function streamPrompt({ providerId, model, prompt, cwd, conversationId, browserM
 }
 
 module.exports = {
+  buildInvocation,
   streamPrompt,
 };

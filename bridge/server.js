@@ -5,6 +5,15 @@ const path = require('node:path');
 const { listProviders } = require('./providers');
 const { streamPrompt } = require('./cli-runner');
 const { extractTextFromBuffer } = require('./file-extractor');
+const {
+  searchLinkedInJobs,
+  fetchLinkedInJob,
+  saveJobs,
+  setJobStatus,
+  listJobs,
+  getStats,
+  renderBoardHtml,
+} = require('./jobs');
 
 const SCREENSHOT_DIR = path.join(os.tmpdir(), 'llmbp-sandbox', 'screenshots');
 
@@ -33,20 +42,27 @@ const activeRequests = new Map();
 const mcpCommandQueue = [];
 const mcpPollWaiters = [];
 const mcpPendingResults = new Map();
+let lastMcpPollAt = 0;
 
 function dispatchMcpCommand(command) {
-  if (mcpPollWaiters.length > 0) {
+  while (mcpPollWaiters.length > 0) {
     const waiter = mcpPollWaiters.shift();
     clearTimeout(waiter.timer);
+    if (waiter.isClosed && waiter.isClosed()) {
+      continue;
+    }
     waiter.resolve(command);
-  } else {
-    mcpCommandQueue.push(command);
+    return;
   }
+  mcpCommandQueue.push(command);
 }
 
 function isAllowedOrigin(origin) {
   if (!origin) return true; // Non-browser local callers (e.g. Node tests / curl)
-  return /^(chrome|edge|moz)-extension:\/\/[a-z0-9-]+$/i.test(String(origin).trim());
+  const trimmed = String(origin).trim();
+  if (/^(chrome|edge|moz)-extension:\/\/[a-z0-9-]+$/i.test(trimmed)) return true;
+  if (trimmed === `http://127.0.0.1:${PORT}` || trimmed === `http://localhost:${PORT}`) return true;
+  return false;
 }
 
 function setCorsHeaders(req, res) {
@@ -128,6 +144,9 @@ const server = http.createServer(async (req, res) => {
       version: '1.0.0',
       cwd: process.cwd(),
       platform: process.platform,
+      extensionConnected: mcpPollWaiters.length > 0 || (Date.now() - lastMcpPollAt < 25000),
+      lastMcpPollAt: lastMcpPollAt || null,
+      activePollWaiters: mcpPollWaiters.length,
     });
     return;
   }
@@ -314,25 +333,32 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'GET' && url.pathname === '/api/mcp/poll') {
-    if (mcpCommandQueue.length > 0) {
+    lastMcpPollAt = Date.now();
+    while (mcpCommandQueue.length > 0) {
       const cmd = mcpCommandQueue.shift();
-      sendJson(req, res, 200, { ok: true, command: cmd });
-      return;
+      if (cmd && mcpPendingResults.has(cmd.id)) {
+        sendJson(req, res, 200, { ok: true, command: cmd });
+        return;
+      }
     }
     const cmd = await new Promise((resolve) => {
+      const isClosed = () => Boolean(res.writableEnded || res.destroyed || req.socket?.destroyed);
       const entry = {
         resolve,
+        isClosed,
         timer: setTimeout(() => {
           const idx = mcpPollWaiters.indexOf(entry);
           if (idx >= 0) mcpPollWaiters.splice(idx, 1);
           resolve(null);
         }, 18000),
       };
-      req.on('close', () => {
+      const cleanup = () => {
         clearTimeout(entry.timer);
         const idx = mcpPollWaiters.indexOf(entry);
         if (idx >= 0) mcpPollWaiters.splice(idx, 1);
-      });
+      };
+      res.on('close', cleanup);
+      req.socket?.on('close', cleanup);
       mcpPollWaiters.push(entry);
     });
     if (!res.writableEnded) {
@@ -358,7 +384,86 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === 'GET' && url.pathname === '/jobs/board') {
+    setCorsHeaders(req, res);
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(renderBoardHtml());
+    return;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/jobs/stats') {
+    sendJson(req, res, 200, { ok: true, stats: getStats() });
+    return;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/jobs') {
+    const bucket = url.searchParams.get('bucket') || 'matched';
+    const q = url.searchParams.get('q') || '';
+    const minScore = Number(url.searchParams.get('minScore') || 0);
+    sendJson(req, res, 200, { ok: true, bucket, jobs: listJobs({ bucket, q, minScore }) });
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/jobs/save') {
+    try {
+      const body = await readBody(req);
+      const payload = Array.isArray(body.jobs) ? body.jobs : body;
+      const threshold = body.threshold !== undefined ? Number(body.threshold) : undefined;
+      const result = saveJobs(payload, threshold !== undefined ? { threshold } : {});
+      sendJson(req, res, 200, result);
+    } catch (err) {
+      sendJson(req, res, 400, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/jobs/status') {
+    try {
+      const body = await readBody(req);
+      const result = setJobStatus({
+        url: body.url,
+        jobId: body.jobId,
+        status: body.status,
+        reason: body.reason,
+      });
+      sendJson(req, res, result.ok ? 200 : 400, result);
+    } catch (err) {
+      sendJson(req, res, 400, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/jobs/linkedin/search') {
+    try {
+      const body = await readBody(req);
+      const result = await searchLinkedInJobs(body);
+      sendJson(req, res, result.ok ? 200 : 502, result);
+    } catch (err) {
+      sendJson(req, res, 502, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  const liJobMatch = req.method === 'GET' && url.pathname.match(/^\/api\/jobs\/linkedin\/(\d{8,12})$/);
+  if (liJobMatch) {
+    try {
+      const result = await fetchLinkedInJob(liJobMatch[1]);
+      sendJson(req, res, result.ok ? 200 : 502, result);
+    } catch (err) {
+      sendJson(req, res, 502, { ok: false, error: err.message });
+    }
+    return;
+  }
+
   sendJson(req, res, 404, { ok: false, error: 'Not found' });
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('[LLM Browser Pilot Bridge] Uncaught exception:', err && err.stack ? err.stack : err);
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[LLM Browser Pilot Bridge] Unhandled rejection:', reason);
 });
 
 server.listen(PORT, HOST, () => {

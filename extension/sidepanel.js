@@ -347,6 +347,57 @@
           }
         });
       });
+
+      const statsEl = els.customModulePanel.querySelector('[data-job-stats]');
+      const refreshJobStats = async () => {
+        if (!statsEl) return;
+        try {
+          const res = await fetch(`${state.bridgeUrl}/api/jobs/stats`);
+          const data = await res.json();
+          if (data.ok && data.stats) {
+            const s = data.stats;
+            statsEl.textContent = `💼 Matched: ${s.matched} · Applied: ${s.applied} · Low: ${s.unmatched}`;
+          }
+        } catch {
+          statsEl.textContent = '💼 Board offline';
+        }
+      };
+      if (statsEl) refreshJobStats();
+
+      els.customModulePanel.querySelectorAll('[data-job-action]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const act = btn.getAttribute('data-job-action');
+          if (act === 'open-board') {
+            chrome.tabs.create({ url: `${state.bridgeUrl}/jobs/board` });
+            return;
+          }
+          if (act === 'save-from-chat') {
+            const assistantMsgs = (state.chatHistory || []).filter((m) => m && m.role === 'assistant' && m.text);
+            const lastText = assistantMsgs.length ? assistantMsgs[assistantMsgs.length - 1].text : '';
+            const match = lastText.match(/```(?:jobs_json|json)\s*\n([\s\S]*?)```/i);
+            if (!match) {
+              if (statsEl) statsEl.textContent = '⚠ No jobs_json block in last reply';
+              return;
+            }
+            try {
+              const parsed = JSON.parse(match[1].trim());
+              const jobs = Array.isArray(parsed) ? parsed : [parsed];
+              const res = await fetch(`${state.bridgeUrl}/api/jobs/save`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ jobs }),
+              });
+              const data = await res.json();
+              if (data.ok && statsEl) {
+                const s = data.stats;
+                statsEl.textContent = `✓ Saved ${data.saved} · Matched: ${s.matched} · Applied: ${s.applied}`;
+              }
+            } catch {
+              if (statsEl) statsEl.textContent = '✕ Invalid JSON or bridge error';
+            }
+          }
+        });
+      });
     } else {
       els.customModulePanel.innerHTML = '';
       els.customModulePanel.classList.add('hidden');

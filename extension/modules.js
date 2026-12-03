@@ -26,6 +26,7 @@
         '- {"type": "navigate", "url": "https://..."}',
         '- {"type": "press_key", "key": "Escape"}',
         '- {"type": "highlight", "index": 0}',
+        '- {"type": "list_tabs"}, {"type": "switch_tab", "tabId": 123}, {"type": "new_tab", "url": "https://..."}, {"type": "close_tab", "tabId": 123}, {"type": "read_tab", "tabId": 123}',
         'Be concise, accurate, and always explain what each action does.'
       ].join('\n'),
       quickActions: [
@@ -135,6 +136,48 @@
         { label: 'Summarize files', prompt: 'Summarize the key facts from my attached files.' }
       ],
       customHtml: ''
+    },
+    {
+      id: 'job-collector',
+      name: 'Job Collector',
+      icon: '💼',
+      description: 'Collects vacancies from job boards or LinkedIn, scores match against your resume, and saves to the local Job Board.',
+      builtin: true,
+      enabled: true,
+      supportsFiles: true,
+      autoExtract: true,
+      autoActivate: true,
+      preferredProvider: '',
+      preferredModel: '',
+      bindings: [
+        '*.linkedin.com/jobs*',
+        'linkedin.com/jobs*',
+        '*.indeed.com/*',
+        'indeed.com/*',
+        '*.glassdoor.com/Job/*',
+        'glassdoor.com/Job/*',
+        'boards.greenhouse.io/*',
+        'jobs.lever.co/*',
+        'hh.ru/vacancy/*',
+        'hh.ru/search/vacancy*',
+        '*.hh.ru/vacancy/*',
+        '*.hh.ru/search/vacancy*'
+      ],
+      systemPrompt: [
+        'You are Job Collector Pilot, an AI recruiting and job-search assistant.',
+        'Your job is to extract structured job vacancies from the current page (or help search/navigate job boards with ```browser_action``` blocks) and score each vacancy against the user\'s attached resume in [ATTACHED FILES].',
+        'For every collected vacancy, extract:',
+        '- title, company, location, salary (if present), url, jobId (if present), source',
+        '- matchScore (0-100 integer vs attached resume; 0 if no resume attached)',
+        '- reasoning (1-2 concise sentences), strengths (array), gaps (array)',
+        'When asked to collect or extract jobs, include a ```jobs_json``` fenced code block containing a JSON array of job objects so the user can save them to the local Job Board in one click, followed by a concise Markdown summary table.'
+      ].join('\n'),
+      quickActions: [
+        { label: 'Collect & score page', prompt: 'Extract all visible job listings or the current job details from this page, score each against my attached resume, and output a ```jobs_json``` array plus a summary table.' },
+        { label: 'Match vs resume', prompt: 'Compare this vacancy against my attached resume: give a 0-100 matchScore, strengths, gaps, and whether I should apply.' },
+        { label: 'Tailor cover note', prompt: 'Write a concise, tailored cover note / recruiter message for this vacancy based on my attached resume.' }
+      ],
+      customHtml: '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span data-job-stats>💼 Board: loading...</span><div style="display:flex;gap:6px;flex-wrap:wrap;"><button data-job-action="save-from-chat">💾 Save Last JSON</button><button data-job-action="open-board">📊 Open Board</button><button data-prompt="Extract all visible job listings or the current job details from this page, score each against my attached resume, and output a ```jobs_json``` array plus a summary table.">⚡ Collect Page</button></div></div>'
     }
   ];
 
@@ -244,13 +287,21 @@
       : structuredClone(DEFAULT_MODULES);
 
     const migratedBuiltins = Array.isArray(data.migratedBuiltins) ? [...data.migratedBuiltins] : [];
-    if (Array.isArray(data.modules) && data.modules.length && !migratedBuiltins.includes('file-pilot')) {
-      const filePilot = DEFAULT_MODULES.find((m) => m.id === 'file-pilot');
-      if (filePilot && !modules.some((m) => m.id === 'file-pilot')) {
-        modules = [...modules, structuredClone(filePilot)];
+    let modulesUpdated = false;
+    if (Array.isArray(data.modules) && data.modules.length) {
+      for (const builtinId of ['file-pilot', 'job-collector']) {
+        if (!migratedBuiltins.includes(builtinId)) {
+          const builtinMod = DEFAULT_MODULES.find((m) => m.id === builtinId);
+          if (builtinMod && !modules.some((m) => m.id === builtinId)) {
+            modules = [...modules, structuredClone(builtinMod)];
+          }
+          migratedBuiltins.push(builtinId);
+          modulesUpdated = true;
+        }
       }
-      migratedBuiltins.push('file-pilot');
-      await chrome.storage.local.set({ modules, migratedBuiltins });
+      if (modulesUpdated) {
+        await chrome.storage.local.set({ modules, migratedBuiltins });
+      }
     }
 
     return {

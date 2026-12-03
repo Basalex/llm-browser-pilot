@@ -6,12 +6,58 @@ const BRIDGE_PORT = Number(process.env.LLM_BP_PORT || process.env.PORT || 4399);
 
 const TOOLS = [
   {
-    name: 'browser_get_state',
-    description: 'Read current active browser tab URL, title, viewport size, <canvas> regions, indexed interactive DOM elements ([#0], [#1], ...), and visible page text. Optionally captures a screenshot.',
+    name: 'browser_list_tabs',
+    description: 'List all open Chrome tabs across normal windows with their tabId, windowId, index, active flag, title, and URL.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    name: 'browser_switch_tab',
+    description: 'Switch focus to another open Chrome tab by tabId, index, url substring, or title substring.',
     inputSchema: {
       type: 'object',
       properties: {
-        includeScreenshot: { type: 'boolean', description: 'Also capture and attach a PNG screenshot of the tab' },
+        tabId: { type: 'number', description: 'Exact Chrome tab ID from browser_list_tabs' },
+        index: { type: 'number', description: '0-based tab index in the window' },
+        url: { type: 'string', description: 'Substring to match against tab URL' },
+        title: { type: 'string', description: 'Substring to match against tab title' },
+      },
+    },
+  },
+  {
+    name: 'browser_new_tab',
+    description: 'Open a new Chrome tab, optionally navigating to an http/https URL.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'Optional http:// or https:// URL to open' },
+        active: { type: 'boolean', description: 'Whether to focus the new tab (default true)' },
+      },
+    },
+  },
+  {
+    name: 'browser_close_tab',
+    description: 'Close a Chrome tab by tabId, index, url substring, or title substring.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: { type: 'number', description: 'Exact Chrome tab ID from browser_list_tabs' },
+        index: { type: 'number', description: '0-based tab index in the window' },
+        url: { type: 'string', description: 'Substring to match against tab URL' },
+        title: { type: 'string', description: 'Substring to match against tab title' },
+      },
+    },
+  },
+  {
+    name: 'browser_get_state',
+    description: 'Read a Chrome tab URL, title, viewport size, <canvas> regions, indexed interactive DOM elements ([#0], [#1], ...), and visible page text. Defaults to the active tab, or pass tabId to read any open tab.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: { type: 'number', description: 'Optional Chrome tab ID from browser_list_tabs (defaults to active tab)' },
+        includeScreenshot: { type: 'boolean', description: 'Also capture and attach a PNG screenshot (only when tab is active)' },
       },
     },
   },
@@ -132,16 +178,21 @@ const TOOLS = [
   },
   {
     name: 'browser_navigate',
-    description: 'Navigate the active tab to an http/https URL.',
+    description: 'Navigate the active tab (or specified tabId) to an http/https URL.',
     inputSchema: {
       type: 'object',
       properties: {
         url: { type: 'string', description: 'Target http:// or https:// URL' },
+        tabId: { type: 'number', description: 'Optional Chrome tab ID from browser_list_tabs' },
       },
       required: ['url'],
     },
   },
 ];
+
+if (require.main !== module) {
+  module.exports = { TOOLS };
+}
 
 function callBridge(tool, args) {
   return new Promise((resolve, reject) => {
@@ -297,9 +348,11 @@ function processBuffer() {
   }
 }
 
-process.stdin.on('data', (chunk) => {
-  buffer = Buffer.concat([buffer, chunk]);
-  processBuffer();
-});
+if (require.main === module) {
+  process.stdin.on('data', (chunk) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    processBuffer();
+  });
 
-process.stdin.on('end', () => process.exit(0));
+  process.stdin.on('end', () => process.exit(0));
+}
